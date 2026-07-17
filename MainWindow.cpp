@@ -21,6 +21,7 @@ using RT::Material;
 using RT::MaterialID;
 using RT::ObjectID;
 using RT::Plane;
+using RT::Rigidbody;
 using RT::SceneObject;
 using RT::Shape;
 using RT::Sphere;
@@ -37,14 +38,32 @@ MainWindow::MainWindow(QWidget* parent)
     setWindowTitle("Ray Tracer Editor");
     resize(1150, 780);
 
+    m_FinalRenderSettings.Width = 800;
+    m_FinalRenderSettings.Height = 600;
+    m_FinalRenderSettings.SamplesPerPixel = 4;
+    m_FinalRenderSettings.MaxDepth = 5;
+
+    // The live loop trades quality for speed — a CPU ray tracer at full
+    // quality can't hit interactive frame rates, so the preview runs at a
+    // fraction of the resolution/samples/bounce depth. Same aspect ratio as
+    // the final render so nothing looks stretched between the two.
+    m_PreviewSettings.Width = 240;
+    m_PreviewSettings.Height = 180;
+    m_PreviewSettings.SamplesPerPixel = 1;
+    m_PreviewSettings.MaxDepth = 2;
+
     m_Scene.SceneCamera = RT::Camera(
         Vec3(0.0f, 0.0f, -5.0f),
         60.0f,
-        static_cast<float>(m_RenderSettings.Width) / static_cast<float>(m_RenderSettings.Height));
+        static_cast<float>(m_FinalRenderSettings.Width) / static_cast<float>(m_FinalRenderSettings.Height));
 
     SetupUI();
     RefreshObjectList();
     RefreshMaterialList();
+
+    m_SimulationTimer = new QTimer(this);
+    m_SimulationTimer->setInterval(33); // ~30Hz
+    connect(m_SimulationTimer, &QTimer::timeout, this, &MainWindow::OnSimulationTick);
 
     connect(m_ObjectList,   &QListWidget::itemSelectionChanged, this, &MainWindow::OnSelectionChanged);
     connect(m_CameraList,   &QListWidget::itemSelectionChanged, this, &MainWindow::OnSelectionChanged);
@@ -56,6 +75,8 @@ MainWindow::MainWindow(QWidget* parent)
 
     connect(m_ApplyButton,          &QPushButton::clicked, this, &MainWindow::OnApplyProperties);
     connect(m_RenderButton,         &QPushButton::clicked, this, &MainWindow::OnRenderClicked);
+    connect(m_PlayPauseButton,      &QPushButton::clicked, this, &MainWindow::OnPlayPauseToggled);
+    connect(m_RenderView,           &RenderView::Clicked,  this, &MainWindow::OnRenderViewClicked);
     connect(m_RemoveObjectButton,   &QPushButton::clicked, this, &MainWindow::OnRemoveObject);
     connect(m_AddMaterialButton,    &QPushButton::clicked, this, &MainWindow::OnAddMaterial);
     connect(m_RemoveMaterialButton, &QPushButton::clicked, this, &MainWindow::OnRemoveMaterial);
@@ -76,7 +97,6 @@ void MainWindow::SetupUI()
     m_LightList    = new QListWidget();
     m_MaterialList = new QListWidget();
 
-    // Rename support: double-click (or F2) an item to edit its name in place.
     m_ObjectList->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
     m_MaterialList->setEditTriggers(QAbstractItemView::DoubleClicked | QAbstractItemView::EditKeyPressed);
 
@@ -87,8 +107,6 @@ void MainWindow::SetupUI()
     auto* objGroupLayout = new QVBoxLayout();
     objGroupLayout->addWidget(m_ObjectList);
 
-    // "Add" is a dropdown: which shape to create is chosen from the menu,
-    // not decided implicitly by the button.
     m_AddObjectButton = new QToolButton();
     m_AddObjectButton->setText("Add");
     m_AddObjectButton->setPopupMode(QToolButton::InstantPopup);
@@ -136,17 +154,29 @@ void MainWindow::SetupUI()
     leftPanel->setLayout(leftLayout);
     leftPanel->setFixedWidth(240);
 
-    // --- Middle panel: render output --------------------------------------
-    m_RenderLabel = new QLabel("Press Render to preview the scene");
-    m_RenderLabel->setAlignment(Qt::AlignCenter);
-    m_RenderLabel->setMinimumSize(400, 300);
-    m_RenderLabel->setStyleSheet("background-color: #202020; color: #aaaaaa;");
+    // --- Middle panel: viewport ---------------------------------------------
+    m_RenderView = new RenderView();
+    m_RenderView->setText("Press Play to start the live preview, or Final Render for a still");
+    m_RenderView->setAlignment(Qt::AlignCenter);
+    m_RenderView->setMinimumSize(400, 300);
+    m_RenderView->setStyleSheet("background-color: #202020; color: #aaaaaa;");
+    m_RenderView->setCursor(Qt::CrossCursor);
 
-    m_RenderButton = new QPushButton("Render");
+    m_PlayPauseButton = new QPushButton("Play");
+    m_RenderButton     = new QPushButton("Final Render");
+
+    auto* viewportButtons = new QHBoxLayout();
+    viewportButtons->addWidget(m_PlayPauseButton);
+    viewportButtons->addWidget(m_RenderButton);
+
+    auto* hint = new QLabel("Left-click: push an object, or drop a new one onto empty space. Right-click: pick up a static object.");
+    hint->setWordWrap(true);
+    hint->setStyleSheet("color: #888888;");
 
     auto* middleLayout = new QVBoxLayout();
-    middleLayout->addWidget(m_RenderLabel, 1);
-    middleLayout->addWidget(m_RenderButton);
+    middleLayout->addWidget(m_RenderView, 1);
+    middleLayout->addWidget(hint);
+    middleLayout->addLayout(viewportButtons);
 
     auto* middlePanel = new QWidget();
     middlePanel->setLayout(middleLayout);
@@ -175,6 +205,10 @@ void MainWindow::SetupUI()
 
     m_MaterialCombo = new QComboBox();
 
+    m_PhysicsEnabled = new QCheckBox("Enable Physics");
+    m_Mass           = new QDoubleSpinBox(); m_Mass->setRange(0.01, 1000); m_Mass->setDecimals(2);
+    m_Restitution    = new QDoubleSpinBox(); m_Restitution->setRange(0, 1); m_Restitution->setSingleStep(0.05); m_Restitution->setDecimals(2);
+
     m_PropertyLayout = new QFormLayout();
     auto* propertyWidget = new QWidget();
     propertyWidget->setLayout(m_PropertyLayout);
@@ -200,7 +234,7 @@ void MainWindow::SetupUI()
 
 void MainWindow::RefreshObjectList()
 {
-    const QSignalBlocker blocker(m_ObjectList); // avoid itemChanged firing while we rebuild
+    const QSignalBlocker blocker(m_ObjectList);
     m_ObjectList->clear();
     for (const SceneObject& object : m_Scene.GetObjects())
     {
@@ -261,7 +295,6 @@ void MainWindow::OnObjectRenamed(QListWidgetItem* item)
     const QString trimmed = item->text().trimmed();
     if (trimmed.isEmpty())
     {
-        // Reject blank names — restore what was there before.
         const QSignalBlocker blocker(m_ObjectList);
         item->setText(QString::fromStdString(object->Name));
         return;
@@ -298,10 +331,9 @@ void MainWindow::ClearPropertyPanel()
     while (m_PropertyLayout->rowCount() > 0)
     {
         // removeRow() would DELETE both widgets in the row — but the field
-        // widgets here (m_PosX, m_ColorR, m_MaterialCombo, ...) are reused
-        // members shared across every selection kind, not throwaway
-        // widgets. takeRow() detaches without deleting; we only dispose of
-        // the auto-generated label.
+        // widgets here are reused members shared across every selection
+        // kind, not throwaway widgets. takeRow() detaches without deleting;
+        // we only dispose of the auto-generated label.
         const QFormLayout::TakeRowResult row = m_PropertyLayout->takeRow(0);
 
         if (row.labelItem)
@@ -352,7 +384,7 @@ void MainWindow::OnSelectionChanged()
 
 void MainWindow::AddPropertyRow(const QString& label, QWidget* widget)
 {
-    widget->show(); // undo the hide() applied when it was last taken out of the layout
+    widget->show();
     m_PropertyLayout->addRow(label, widget);
 }
 
@@ -361,6 +393,8 @@ void MainWindow::ShowObjectProperties(ObjectID id)
     SceneObject* object = m_Scene.FindObject(id);
     if (!object)
         return;
+
+    const bool isPlane = std::holds_alternative<Plane>(object->Geometry);
 
     std::visit([this](auto&& shape)
     {
@@ -420,6 +454,18 @@ void MainWindow::ShowObjectProperties(ObjectID id)
     }
     m_MaterialCombo->setCurrentIndex(currentRow);
     AddPropertyRow("Material:", m_MaterialCombo);
+
+    // Planes are always static ground/walls in this engine — no rotation,
+    // no Rigidbody. Only Sphere and Box can become dynamic.
+    if (!isPlane)
+    {
+        m_PhysicsEnabled->setChecked(object->Body.has_value());
+        m_Mass->setValue(object->Body ? object->Body->Mass : 1.0f);
+        m_Restitution->setValue(object->Body ? object->Body->Restitution : 0.4f);
+        AddPropertyRow("", m_PhysicsEnabled);
+        AddPropertyRow("Mass:", m_Mass);
+        AddPropertyRow("Restitution:", m_Restitution);
+    }
 }
 
 void MainWindow::ShowCameraProperties()
@@ -495,6 +541,21 @@ void MainWindow::OnApplyProperties()
                     }
                 }, object->Geometry);
                 object->MaterialId = m_MaterialCombo->currentData().toInt();
+
+                if (!std::holds_alternative<Plane>(object->Geometry))
+                {
+                    if (m_PhysicsEnabled->isChecked())
+                    {
+                        if (!object->Body)
+                            object->Body = Rigidbody{};
+                        object->Body->Mass        = f(m_Mass);
+                        object->Body->Restitution = f(m_Restitution);
+                    }
+                    else
+                    {
+                        object->Body.reset();
+                    }
+                }
             }
             break;
 
@@ -508,8 +569,6 @@ void MainWindow::OnApplyProperties()
             break;
 
         case SelectionKind::Material:
-            // Edits the shared Material by ID — every object referencing it
-            // picks up the change automatically at render time.
             if (Material* material = m_Scene.FindMaterial(m_SelectedMaterialId))
             {
                 material->Color = Vec3(f(m_ColorR), f(m_ColorG), f(m_ColorB));
@@ -522,6 +581,9 @@ void MainWindow::OnApplyProperties()
         case SelectionKind::None:
             break;
     }
+
+    if (!m_SimulationTimer->isActive())
+        RenderFrame(m_PreviewSettings);
 }
 
 // --- Add / Remove ---------------------------------------------------------
@@ -531,8 +593,6 @@ void MainWindow::AddObjectAndSelect(Shape shape)
     if (m_Scene.GetMaterials().empty())
         return;
 
-    // Offset new objects so they don't spawn stacked exactly on top of
-    // existing geometry — a fresh Add should be visibly distinct immediately.
     const float offset = static_cast<float>(m_Scene.GetObjects().size()) * 1.5f;
     const MaterialID defaultMaterial = m_Scene.GetMaterials().front().Id;
 
@@ -602,18 +662,86 @@ void MainWindow::OnRemoveMaterial()
     ClearPropertyPanel();
 }
 
-// --- Render -----------------------------------------------------------
+// --- Rendering & simulation loop ------------------------------------------
+
+void MainWindow::RenderFrame(const RT::RenderSettings& settings)
+{
+    const RT::Renderer renderer;
+    const std::vector<std::uint8_t> pixels = renderer.Render(m_Scene, settings);
+
+    const QImage image(pixels.data(), settings.Width, settings.Height, QImage::Format_RGB888);
+    m_RenderView->setPixmap(QPixmap::fromImage(image));
+    m_RenderView->setFixedSize(settings.Width, settings.Height);
+}
 
 void MainWindow::OnRenderClicked()
 {
     QApplication::setOverrideCursor(Qt::WaitCursor);
-
-    const RT::Renderer renderer;
-    const std::vector<std::uint8_t> pixels = renderer.Render(m_Scene, m_RenderSettings);
-
-    const QImage image(pixels.data(), m_RenderSettings.Width, m_RenderSettings.Height, QImage::Format_RGB888);
-    m_RenderLabel->setPixmap(QPixmap::fromImage(image));
-    m_RenderLabel->setFixedSize(m_RenderSettings.Width, m_RenderSettings.Height);
-
+    RenderFrame(m_FinalRenderSettings);
     QApplication::restoreOverrideCursor();
+}
+
+void MainWindow::OnPlayPauseToggled()
+{
+    m_SimulationRunning = !m_SimulationRunning;
+    if (m_SimulationRunning)
+    {
+        m_Clock.Tick(); // reset the dt baseline so resuming doesn't produce one huge physics step
+        m_SimulationTimer->start();
+        m_PlayPauseButton->setText("Pause");
+    }
+    else
+    {
+        m_SimulationTimer->stop();
+        m_PlayPauseButton->setText("Play");
+    }
+}
+
+void MainWindow::OnSimulationTick()
+{
+    const float dt = m_Clock.Tick();
+    m_Physics.Step(m_Scene, dt);
+    RenderFrame(m_PreviewSettings);
+}
+
+void MainWindow::OnRenderViewClicked(QPoint position, Qt::MouseButton button)
+{
+    const QPixmap pixmap = m_RenderView->pixmap();
+    if (pixmap.isNull() || pixmap.width() <= 0 || pixmap.height() <= 0)
+        return;
+
+    const float u = 2.0f * (static_cast<float>(position.x()) / static_cast<float>(pixmap.width()))  - 1.0f;
+    const float v = 1.0f - 2.0f * (static_cast<float>(position.y()) / static_cast<float>(pixmap.height()));
+    const RT::Ray ray = m_Scene.SceneCamera.GenerateRay(u, v);
+
+    if (const auto hit = m_Scene.Raycast(ray))
+    {
+        if (SceneObject* object = m_Scene.FindObject(hit->ObjectId))
+        {
+            if (button == Qt::LeftButton && object->Body)
+            {
+                // Push: shove it away from the camera, with a little lift.
+                object->Body->Velocity += ray.Direction * 4.0f + Vec3(0.0f, 2.0f, 0.0f);
+            }
+            else if (button == Qt::RightButton && !std::holds_alternative<Plane>(object->Geometry))
+            {
+                // Promote a static object to dynamic so it can be picked up too.
+                if (!object->Body)
+                    object->Body = Rigidbody{};
+                object->Body->Velocity += Vec3(0.0f, 3.0f, 0.0f);
+            }
+        }
+    }
+    else if (button == Qt::LeftButton)
+    {
+        // Missed everything — drop a new sphere along the clicked ray.
+        const MaterialID material = m_Scene.GetMaterials().front().Id;
+        const Vec3 spawnPoint = ray.At(6.0f);
+        const ObjectID id = m_Scene.AddSphere(spawnPoint, 0.4f, material);
+        m_Scene.FindObject(id)->Body = Rigidbody{};
+        RefreshObjectList();
+    }
+
+    if (!m_SimulationTimer->isActive())
+        RenderFrame(m_PreviewSettings); // reflect the change immediately even while paused
 }

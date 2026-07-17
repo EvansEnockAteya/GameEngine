@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <optional>
 #include <random>
 #include <thread>
@@ -36,18 +35,7 @@ namespace RT
         if (depth <= 0)
             return BackgroundColor(ray);
 
-        std::optional<HitRecord> closestHit;
-        float closestDistance = std::numeric_limits<float>::infinity();
-
-        for (const SceneObject& object : scene.GetObjects())
-        {
-            if (auto hit = object.Intersect(ray, closestDistance))
-            {
-                closestDistance = hit->Distance;
-                closestHit = hit;
-            }
-        }
-
+        const std::optional<HitRecord> closestHit = scene.Raycast(ray);
         if (!closestHit)
             return BackgroundColor(ray);
 
@@ -59,20 +47,9 @@ namespace RT
         const float lightDistanceSq = toLight.Dot(toLight);
         const Vec3 lightDir         = toLight.Normalized();
 
-        // Shadow test: any sphere between the hit point and the light blocks it.
-        float shadow = 1.0f;
+        // Shadow test: anything between the hit point and the light blocks it.
         const Ray shadowRay(closestHit->Point + closestHit->Normal * kShadowEpsilon, lightDir);
-        for (const SceneObject& object : scene.GetObjects())
-        {
-            if (auto shadowHit = object.Intersect(shadowRay, std::numeric_limits<float>::infinity()))
-            {
-                if (shadowHit->Distance * shadowHit->Distance < lightDistanceSq)
-                {
-                    shadow = 0.2f;
-                    break;
-                }
-            }
-        }
+        const float shadow = scene.RaycastAny(shadowRay, std::sqrt(lightDistanceSq)) ? 0.2f : 1.0f;
 
         const Vec3  ambient = 0.1f * material->Color;
         const float diffuse = std::max(0.0f, closestHit->Normal.Dot(lightDir));

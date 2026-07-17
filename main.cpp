@@ -1,5 +1,5 @@
 
-#include "mainWindow.h"
+#include "include/MainWindow.h"
 
 #include <QApplication>
 

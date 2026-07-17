@@ -7,6 +7,8 @@
 #include "Camera.h"
 
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -104,6 +106,36 @@ namespace RT
 
         [[nodiscard]] const std::vector<SceneObject>& GetObjects() const { return m_Objects; }
 
+        // Physics (and nothing else) needs to mutate objects in bulk each
+        // frame; kept separate from FindObject so read-only callers (the
+        // renderer, the UI list) can't accidentally reach for it.
+        [[nodiscard]] std::vector<SceneObject>& GetObjectsMutable() { return m_Objects; }
+
+        // Closest hit in the whole scene, or nullopt. Shared by the renderer
+        // (primary rays) and the UI (click-to-pick), so there's exactly one
+        // place that knows how to walk the object list for a hit test.
+        [[nodiscard]] std::optional<HitRecord> Raycast(const Ray& ray) const
+        {
+            std::optional<HitRecord> closest;
+            float closestDistance = std::numeric_limits<float>::infinity();
+            for (const SceneObject& object : m_Objects)
+                if (auto hit = object.Intersect(ray, closestDistance))
+                {
+                    closestDistance = hit->Distance;
+                    closest = hit;
+                }
+            return closest;
+        }
+
+        // True if anything blocks the ray before maxDistance — used for shadow tests.
+        [[nodiscard]] bool RaycastAny(const Ray& ray, float maxDistance) const
+        {
+            for (const SceneObject& object : m_Objects)
+                if (auto hit = object.Intersect(ray, maxDistance))
+                    return true;
+            return false;
+        }
+
         // --- Light & camera --------------------------------------------------
         Vec3   LightPosition{ 5.0f, 10.0f, -3.0f };
         Camera SceneCamera;
@@ -113,13 +145,14 @@ namespace RT
         {
             const MaterialID red   = AddMaterial({ .Name = "Red",   .Color = Vec3(1.0f, 0.2f, 0.2f), .Reflectivity = 0.1f, .Specular = 0.5f, .Shininess = 32.0f });
             const MaterialID green = AddMaterial({ .Name = "Green", .Color = Vec3(0.2f, 1.0f, 0.2f), .Reflectivity = 0.0f, .Specular = 0.3f, .Shininess = 16.0f });
-            const MaterialID blue  = AddMaterial({ .Name = "Blue",  .Color = Vec3(0.2f, 0.2f, 1.0f), .Reflectivity = 0.5f, .Specular = 0.8f, .Shininess = 64.0f });
-            const MaterialID gray  = AddMaterial({ .Name = "Gray",  .Color = Vec3(0.47f, 0.47f, 0.47f), .Reflectivity = 0.3f, .Specular = 0.4f, .Shininess = 24.0f });
+            const MaterialID blue  = AddMaterial({ .Name = "Blue",  .Color = Vec3(0.8f, 0.8f, 1.0f), .Reflectivity = 0.5f, .Specular = 0.8f, .Shininess = 64.0f });
+            const MaterialID gray  = AddMaterial({ .Name = "Gray",  .Color = Vec3(0.9f, 0.9f, 0.9f), .Reflectivity = 0.3f, .Specular = 0.4f, .Shininess = 24.0f });
 
             AddSphere(Vec3(0.0f, -0.5f, 0.0f), 1.0f,  red,   "Sphere 1");
             AddSphere(Vec3(1.5f, 0.0f, 1.0f),  0.6f,  green, "Sphere 2");
 
             AddBox(Vec3(-2.1f, -1.0f, 0.5f), Vec3(-0.9f, 0.2f, 1.7f), blue, "Box 1");
+            AddBox(Vec3(2.1f, 1.0f, -0.5f), Vec3(0.9f, -0.2f, -1.7f), green, "Box 2");
 
             AddPlane(Vec3(0.0f, -1.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), gray, "Ground");
         }

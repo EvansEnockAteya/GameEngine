@@ -1,9 +1,12 @@
 
 #include "Scene.h"
 #include "Renderer.h"
+#include "Physics.h"
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
+#include <variant>
 
 int main()
 {
@@ -106,6 +109,108 @@ int main()
         auto pixels = renderer.Render(scene, settings);
         assert(pixels.size() == static_cast<size_t>(settings.Width) * settings.Height * 3);
         printf("PASS: full render (sphere + box + plane) produced %zu bytes\n", pixels.size());
+    }
+
+    // --- Physics: gravity integration --------------------------------------
+    {
+        Scene scene;
+        const MaterialID mat = scene.GetMaterials().front().Id;
+        const ObjectID id = scene.AddSphere(Vec3(20.0f, 10.0f, 0.0f), 0.5f, mat);
+        SceneObject* obj = scene.FindObject(id);
+        obj->Body = Rigidbody{};
+
+        PhysicsWorld physics;
+        const float startY = obj->GetPosition().y;
+        physics.Step(scene, 0.1f);
+        obj = scene.FindObject(id);
+        assert(obj->GetPosition().y < startY);          // fell
+        assert(obj->Body->Velocity.y < 0.0f);            // gaining downward speed
+        printf("PASS: gravity integration moves a dynamic sphere downward\n");
+    }
+
+    // --- Physics: static object never moves ---------------------------------
+    {
+        Scene scene;
+        const MaterialID mat = scene.GetMaterials().front().Id;
+        const ObjectID id = scene.AddSphere(Vec3(20.0f, 10.0f, 0.0f), 0.5f, mat);
+        // No Rigidbody attached -> should be completely inert.
+        PhysicsWorld physics;
+        const Vec3 before = scene.FindObject(id)->GetPosition();
+        for (int i = 0; i < 60; ++i) physics.Step(scene, 1.0f / 60.0f);
+        const Vec3 after = scene.FindObject(id)->GetPosition();
+        assert(before.x == after.x && before.y == after.y && before.z == after.z);
+        printf("PASS: an object without a Rigidbody never moves\n");
+    }
+
+    // --- Physics: sphere bounces off a plane --------------------------------
+    {
+        Scene scene;
+        const MaterialID mat = scene.GetMaterials().front().Id;
+        const ObjectID groundId = scene.AddPlane(Vec3(20.0f, 0.0f, 0.0f), Vec3(0, 1, 0), mat);
+        const ObjectID ballId   = scene.AddSphere(Vec3(20.0f, 0.55f, 0.0f), 0.5f, mat);
+        (void)groundId;
+        scene.FindObject(ballId)->Body = Rigidbody{ .Velocity = Vec3(0, -3, 0), .Restitution = 0.6f };
+
+        PhysicsWorld physics;
+        bool wentBelowThenBouncedUp = false;
+        float minY = 1000.0f;
+        for (int i = 0; i < 120; ++i)
+        {
+            physics.Step(scene, 1.0f / 60.0f);
+            const SceneObject* ball = scene.FindObject(ballId);
+            minY = std::min(minY, ball->GetPosition().y);
+            // The sphere should never sink meaningfully through the ground (y == radius).
+            assert(ball->GetPosition().y > 0.5f - 0.05f);
+            if (ball->Body->Velocity.y > 0.0f)
+                wentBelowThenBouncedUp = true;
+        }
+        assert(wentBelowThenBouncedUp); // it actually bounced back upward at some point
+        printf("PASS: sphere collides with the ground plane and bounces, without tunneling through\n");
+    }
+
+    // --- Physics: sphere pushes a dynamic sphere apart ----------------------
+    {
+        Scene scene;
+        const MaterialID mat = scene.GetMaterials().front().Id;
+        const ObjectID a = scene.AddSphere(Vec3(20.0f, 5.0f, 0.0f), 0.5f, mat);
+        const ObjectID b = scene.AddSphere(Vec3(20.9f, 5.0f, 0.0f), 0.5f, mat); // overlapping
+        scene.FindObject(a)->Body = Rigidbody{};
+        scene.FindObject(b)->Body = Rigidbody{};
+
+        PhysicsWorld physics;
+        physics.Step(scene, 1.0f / 60.0f);
+
+        const float dist = (scene.FindObject(b)->GetPosition() - scene.FindObject(a)->GetPosition()).Length();
+        assert(dist >= 0.99f); // pushed apart to (near) touching, not still overlapping
+        printf("PASS: two overlapping dynamic spheres get separated\n");
+    }
+
+    // --- Physics: sphere pushed out of a static box -------------------------
+    {
+        Scene scene;
+        const MaterialID mat = scene.GetMaterials().front().Id;
+        scene.AddBox(Vec3(19.0f, 4.0f, -1.0f), Vec3(21.0f, 6.0f, 1.0f), mat); // static
+        const ObjectID ballId = scene.AddSphere(Vec3(21.3f, 5.0f, 0.0f), 0.5f, mat);
+        scene.FindObject(ballId)->Body = Rigidbody{};
+
+        PhysicsWorld physics;
+        for (int i = 0; i < 10; ++i) physics.Step(scene, 1.0f / 60.0f);
+
+        const Sphere* geom = std::get_if<Sphere>(&scene.FindObject(ballId)->Geometry);
+        assert(geom && geom->Center.x >= 21.0f + 0.5f - 0.05f); // pushed clear of the box face
+        printf("PASS: sphere gets pushed out of a static box it was spawned overlapping\n");
+    }
+
+    // --- Raycast picking ----------------------------------------------------
+    {
+        Scene scene;
+        const MaterialID mat = scene.GetMaterials().front().Id;
+        const ObjectID id = scene.AddSphere(Vec3(30.0f, 0.0f, 0.0f), 1.0f, mat);
+        const Ray ray(Vec3(30.0f, 0.0f, -10.0f), Vec3(0, 0, 1));
+        const auto hit = scene.Raycast(ray);
+        assert(hit.has_value());
+        assert(hit->ObjectId == id);
+        printf("PASS: Scene::Raycast reports which object was hit, for click-picking\n");
     }
 
     printf("ALL TESTS PASSED\n");

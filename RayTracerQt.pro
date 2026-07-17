@@ -5,7 +5,8 @@ TEMPLATE = app
 
 SOURCES += main.cpp \
            MainWindow.cpp \
-           Renderer.cpp
+           Renderer.cpp \
+           Physics.cpp
 
 HEADERS += \
         include/Types.h \
@@ -20,8 +21,11 @@ HEADERS += \
         include/Camera.h \
         include/Scene.h \
         include/Renderer.h \
-        include/MainWindow.h \
-        include/Cube.h
+        include/Rigidbody.h \
+        include/Physics.h \
+        include/Clock.h \
+        include/RenderView.h \
+        include/MainWindow.h
 
 QMAKE_CXXFLAGS += -std=c++20 -O2
 LIBS += -lm -lpthread

@@ -7,15 +7,20 @@
 #include <QFormLayout>
 #include <QPushButton>
 #include <QToolButton>
+#include <QCheckBox>
 #include <QDoubleSpinBox>
 #include <QComboBox>
+#include <QTimer>
 
 #include "Scene.h"
 #include "Renderer.h"
+#include "Physics.h"
+#include "Clock.h"
+#include "RenderView.h"
 
-// UI only. All rendering/scene logic lives in the RT:: engine classes —
-// this class just wires Qt widgets to that engine and never contains
-// intersection math, shading, or ownership of scene data by index.
+// UI only. All rendering/scene/physics logic lives in the RT:: engine
+// classes — this class just wires Qt widgets to that engine and never
+// contains intersection math, shading, or collision resolution itself.
 class MainWindow : public QMainWindow
 {
     Q_OBJECT
@@ -25,6 +30,9 @@ public:
 
 private slots:
     void OnRenderClicked();
+    void OnPlayPauseToggled();
+    void OnSimulationTick();
+    void OnRenderViewClicked(QPoint position, Qt::MouseButton button);
     void OnSelectionChanged();
     void OnApplyProperties();
     void OnAddSphere();
@@ -51,6 +59,7 @@ private:
     void ShowCameraProperties();
     void ShowLightProperties();
     void ShowMaterialProperties(RT::MaterialID id);
+    void RenderFrame(const RT::RenderSettings& settings);
 
     // --- Layout containers -------------------------------------------------
     QWidget* m_CentralWidget = nullptr;
@@ -65,10 +74,11 @@ private:
     QPushButton* m_AddMaterialButton    = nullptr;
     QPushButton* m_RemoveMaterialButton = nullptr;
 
-    QLabel*      m_RenderLabel    = nullptr;
+    RenderView*  m_RenderView     = nullptr;
     QFormLayout* m_PropertyLayout = nullptr;
     QPushButton* m_ApplyButton    = nullptr;
-    QPushButton* m_RenderButton   = nullptr;
+    QPushButton* m_RenderButton   = nullptr; // one-shot high-quality "Final Render"
+    QPushButton* m_PlayPauseButton = nullptr; // starts/stops the live physics + preview loop
 
     // Reused property widgets — shown/hidden per selection kind.
     QDoubleSpinBox* m_PosX = nullptr;
@@ -90,9 +100,19 @@ private:
     QDoubleSpinBox* m_Shininess = nullptr;
     QComboBox*      m_MaterialCombo = nullptr;
 
+    // Physics widgets — only shown for Sphere/Box objects (Plane is always static).
+    QCheckBox*      m_PhysicsEnabled = nullptr;
+    QDoubleSpinBox* m_Mass           = nullptr;
+    QDoubleSpinBox* m_Restitution    = nullptr;
+
     // --- Engine state --------------------------------------------------
     RT::Scene          m_Scene;
-    RT::RenderSettings m_RenderSettings;
+    RT::PhysicsWorld    m_Physics;
+    RT::Clock           m_Clock;
+    RT::RenderSettings  m_FinalRenderSettings; // high quality, one-shot
+    RT::RenderSettings  m_PreviewSettings;      // low quality, runs every simulation tick
+    QTimer*             m_SimulationTimer = nullptr;
+    bool                m_SimulationRunning = false;
 
     SelectionKind   m_SelectionKind      = SelectionKind::None;
     RT::ObjectID    m_SelectedObjectId   = RT::InvalidObjectID;
