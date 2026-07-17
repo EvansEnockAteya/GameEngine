@@ -1,0 +1,69 @@
+# Build directories
+/build/
+/bin/
+/obj/
+/out/
+/dist/
+/Debug/
+/Release/
+/x64/
+/x86/
+
+# Visual Studio
+.vs/
+.vscode/
+*.sln
+*.vcxproj*
+*.user
+*.suo
+*.ncb
+*.opensdf
+*.VC.db
+*.VC.opendb
+/ipch/
+
+# CMake
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+Makefile
+install_manifest.txt
+compile_commands.json
+Testing/
+
+# Generated files
+*.obj
+*.o
+*.lo
+*.pch
+*.gch
+*.pdb
+*.ilk
+*.idb
+*.exp
+*.lib
+*.dll
+*.exe
+*.app
+*.so
+*.dylib
+*.a
+*.tmp
+*.cache
+*.log
+*.db
+*.db-shm
+*.db-wal
+*.pid
+*.pid.lock
+
+# Engine and asset artifacts
+*.pak
+*.data
+*.generated.*
+*.rsp
+
+# OS files
+.DS_Store
+Thumbs.db
+desktop.ini
