@@ -36,7 +36,7 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent)
 {
     setWindowTitle("Ray Tracer Editor");
-    resize(1150, 780);
+    resize(1400, 780);
 
     m_FinalRenderSettings.Width = 800;
     m_FinalRenderSettings.Height = 600;
@@ -158,7 +158,10 @@ void MainWindow::SetupUI()
     m_RenderView = new RenderView();
     m_RenderView->setText("Press Play to start the live preview, or Final Render for a still");
     m_RenderView->setAlignment(Qt::AlignCenter);
-    m_RenderView->setMinimumSize(400, 300);
+    // Fixed once, here, and never touched again — RenderFrame() scales
+    // whatever resolution it rendered at (preview or final) to fill this,
+    // instead of resizing the widget itself.
+    m_RenderView->setFixedSize(m_FinalRenderSettings.Width, m_FinalRenderSettings.Height);
     m_RenderView->setStyleSheet("background-color: #202020; color: #aaaaaa;");
     m_RenderView->setCursor(Qt::CrossCursor);
 
@@ -670,8 +673,15 @@ void MainWindow::RenderFrame(const RT::RenderSettings& settings)
     const std::vector<std::uint8_t> pixels = renderer.Render(m_Scene, settings);
 
     const QImage image(pixels.data(), settings.Width, settings.Height, QImage::Format_RGB888);
-    m_RenderView->setPixmap(QPixmap::fromImage(image));
-    m_RenderView->setFixedSize(settings.Width, settings.Height);
+
+    // The widget's on-screen size is fixed once in SetupUI() and never
+    // changes — only the underlying pixel resolution varies (low-res
+    // preview vs high-res final render). Scale the pixmap up/down to fill
+    // that fixed size instead of resizing the widget itself, which is what
+    // was causing the viewport to visibly shrink and grow between renders.
+    const QPixmap scaled = QPixmap::fromImage(image).scaled(
+        m_RenderView->width(), m_RenderView->height(), Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    m_RenderView->setPixmap(scaled);
 }
 
 void MainWindow::OnRenderClicked()
